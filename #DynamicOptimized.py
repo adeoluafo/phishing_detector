@@ -17,6 +17,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, classification_report
 from sklearn.model_selection import train_test_split
+from sklearn.pipeline import FeatureUnion
 from bs4 import BeautifulSoup
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
@@ -34,6 +35,7 @@ CONFIG_FILE = "pipeline_config.json"
 METRICS_FILE = "model_metrics.json"            # test results from the last training run
 DATA_DIR = "Data"
 TRAINING_DATA = os.path.join(DATA_DIR, "4_52.1K_TREC_07Y_Cleaned.csv")
+ALL_DATASETS = "All datasets (combined)"      # Train-tab choice: every CSV in DATA_DIR together
 CREDENTIALS_JSON = "credentials.json"
 TOKEN_FILE = "token.pickle"
 VECTORIZER_FILE = "Dejene_tfidf_vectorizer.pk"
@@ -63,12 +65,22 @@ root = tb.Window(title=APP_TITLE, themename="flatly", size=(1400, 860), minsize=
 COLORS = root.style.colors
 
 # ---------------------------- Data helpers ----------------------------
-def build_texts(df):
-    """Combine sender, subject and body into one string per email."""
-    return (df['sender'].astype(str) + " " +
-            df['subject'].astype(str) + " " +
-            df['body'].astype(str))
+def clean_text(text):
+    """Normalise email text so the model learns patterns, not exact values."""
+    text = text.str.lower()
+    text = text.str.replace(r"https?://\S+|www\.\S+", " urltoken ", regex=True)  # any link
+    text = text.str.replace(r"\S+@\S+", " emailtoken ", regex=True)              # any email address
+    text = text.str.replace(r"\d+", " numtoken ", regex=True)                    # any number
+    return text
 
+def build_texts(df):
+    """Combine sender, subject and body into one cleaned string per email."""
+    text = (
+        df['sender'].astype(str) + " " +
+        df['subject'].astype(str) + " " +
+        df['body'].astype(str).str[:5000]
+    )
+    return clean_text(text)
 def save_pipeline_config(model_type, training_path):
     with open(CONFIG_FILE, "w") as f:
         json.dump({"model_type": model_type, "custom_training_csv": training_path}, f)
@@ -81,40 +93,73 @@ def load_pipeline_config():
         return {}
 
 # ---------------------------- ML Pipeline Functions ----------------------------
-def preprocess_data(training_data_path, report=print):
-    if not os.path.exists(training_data_path):
-        raise FileNotFoundError(f"Training file '{training_data_path}' not found.")
-    report(f"Loading {os.path.basename(training_data_path)}…")
-    df = pd.read_csv(training_data_path, encoding='utf-8')
-    required = {'sender', 'subject', 'body', 'label'}
-    missing = required - set(df.columns)
+def load_training_data(training_data_path, report=print):
+    """Read the labelled CSV(s) and return (texts, labels). No vectorizing here."""
+    if training_data_path == ALL_DATASETS:
+        paths = sorted(glob.glob(os.path.join(DATA_DIR, "*.csv")))
+        if not paths:
+            raise FileNotFoundError(f"No CSV files found in the '{DATA_DIR}' folder.")
+    else:
+        paths = [training_data_path]
+    frames = []
+    for p in paths:
+        if not os.path.exists(p):
+            raise FileNotFoundError(f"Training file '{p}' not found.")
+        report(f"Loading {os.path.basename(p)}…")
+        frames.append(pd.read_csv(p, encoding='utf-8'))
+    df = pd.concat(frames, ignore_index=True)   # stack the files on top of each other
+    missing = {'sender', 'subject', 'body', 'label'} - set(df.columns)
     if missing:
-        raise ValueError(
-            f"Training file '{os.path.basename(training_data_path)}' is missing column(s): "
-            f"{', '.join(sorted(missing))}. Choose a labeled file such as one in the Data folder.")
-    df.dropna(inplace=True)
+        raise ValueError(f"'{os.path.basename(training_data_path)}' is missing column(s): "
+        f"{', '.join(sorted(missing))}.")
+    df = df.dropna()
     df['label'] = df['label'].astype(int)
-    report(f"Converting {len(df):,} emails to numbers (TF-IDF)…")
-    vectorizer = TfidfVectorizer(stop_words='english')
-    X = vectorizer.fit_transform(build_texts(df))
-    joblib.dump(vectorizer, VECTORIZER_FILE, compress=3)
-    return X, df['label']
+    return build_texts(df), df['label']
+
+def make_vectorizer():
+    """Turns text into numbers two ways and joins them side by side."""
+    return FeatureUnion([
+        ("word", TfidfVectorizer(stop_words='english',
+        ngram_range=(1, 2),     # single words AND two-word phrases ("verify your")
+        min_df=3,               # ignore words seen in fewer than 3 emails (typos, IDs)
+        max_df=0.9,             # ignore words in over 90% of emails (no information)
+        sublinear_tf=True,      # 10 repeats isn't 10x more important: use log scale
+        max_features=300000)),  # keep the 300k most common, to limit memory
+        ("char", TfidfVectorizer(analyzer='char_wb',     # letter pieces inside word boundaries
+        ngram_range=(3, 5),     # pieces of 3, 4 and 5 letters
+        min_df=5,
+        sublinear_tf=True,
+        max_features=300000)),
+    ])
 
 def choose_model(model_type):
     if model_type == 'RF':
         return RandomForestClassifier(class_weight='balanced')
     if model_type == 'Logistic':
-        return LogisticRegression(class_weight='balanced', max_iter=1000)
+        return LogisticRegression(class_weight='balanced', max_iter=2000, C=4)
     if model_type == 'KNN':
         return KNeighborsClassifier(n_neighbors=5)
+
     raise ValueError("Invalid model type")
 
 def train_model(model_type, training_path, report=print):
     """Train, test on a 30% hold-out, save the model and its test results."""
     global vectorizer_cache, model_cache
-    X, y = preprocess_data(training_path, report)
+    texts, y = load_training_data(training_path, report)
     save_pipeline_config(model_type, training_path)
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.3, stratify=y, random_state=42)
+
+    # 1. Split the raw text FIRST
+    texts_train, texts_test, y_train, y_test = train_test_split(
+        texts, y, test_size=0.3, stratify=y, random_state=42)
+
+    # 2. Learn the vocabulary from the training emails ONLY
+    report(f"Learning vocabulary from {len(texts_train):,} training emails…")
+    vectorizer = make_vectorizer()
+    X_train = vectorizer.fit_transform(texts_train)   # fit = learn vocabulary; transform = convert
+    X_test = vectorizer.transform(texts_test)         # test emails only USE the vocabulary
+    joblib.dump(vectorizer, VECTORIZER_FILE, compress=3)
+
+    # 3. Train the model
     report(f"Training {MODELS[model_type][0]} on {X_train.shape[0]:,} emails…")
     model = choose_model(model_type)
     model.fit(X_train, y_train)
@@ -155,27 +200,36 @@ def phishing_class_index(model):
     classes = [int(c) for c in model.classes_]
     return classes.index(1) if 1 in classes else len(classes) - 1
 
-def explain_email(x_row, vectorizer, model, top_n=6):
-    """Return (method_description, [(word, score), ...]) for one email.
-    Positive score = pushed towards Phishing, negative = towards Not Phishing."""
-    words = vectorizer.get_feature_names_out()
-    x = x_row.tocoo()
-    if x.nnz == 0:
+def word_features(x_row, names):
+    """List (column, value, word) for this email's whole-word features, skipping letter pieces."""
+    x = x_row.tocoo()          # sparse row -> lists of (column numbers, values) that aren't zero
+    out = []
+    for j, v in zip(x.col, x.data):
+        kind, sep, word = names[j].partition("__")   # "word__click" -> ("word", "__", "click")
+        if not sep:            # older model without prefixes: the name IS the word
+            word = kind
+        elif kind != "word":   # skip "char__…" letter pieces
+            continue
+        out.append((j, v, word))
+    return out
+
+
+
+def explain_email(x_row, names, model, top_n=6):
+    """Return (method_description, [(word, score), ...]) for one email."""
+    feats = word_features(x_row, names)
+    if not feats:
         return "This email has no words the model knows.", []
     if hasattr(model, "coef_"):
-        # Logistic regression: each word's contribution = its TF-IDF weight × learned coefficient
         coef = model.coef_[0] if phishing_class_index(model) == 1 else -model.coef_[0]
-        scores = [(words[j], v * coef[j]) for j, v in zip(x.col, x.data)]
+        scores = [(w, v * coef[j]) for j, v, w in feats]
         scores.sort(key=lambda s: abs(s[1]), reverse=True)
         return "Each word's push towards or away from phishing.", scores[:top_n]
     if hasattr(model, "feature_importances_"):
-        # Random forest: no per-word direction; rank this email's words by how much the forest relies on them
         imp = model.feature_importances_
-        scores = [(words[j], v * imp[j]) for j, v in zip(x.col, x.data)]
-        scores.sort(key=lambda s: s[1], reverse=True)
+        scores = sorted(((w, v * imp[j]) for j, v, w in feats), key=lambda s: s[1], reverse=True)
         return "Words the forest relied on most (Random Forest cannot show direction).", scores[:top_n]
-    # KNN: decision comes from the 5 most similar training emails; show this email's strongest words
-    scores = sorted(((words[j], v) for j, v in zip(x.col, x.data)), key=lambda s: s[1], reverse=True)
+    scores = sorted(((w, v) for _, v, w in feats), key=lambda s: s[1], reverse=True)
     return "Strongest words in this email. KNN decides by comparing to the 5 most similar training emails.", scores[:top_n]
 
 # ---------------------------- Email Fetching ----------------------------
@@ -275,8 +329,9 @@ def predict_emails():
     else:
         df['PhishProb'] = [1.0 if int(p) == 1 else 0.0 for p in preds]
     df['Confidence'] = [p if pred == 'Phishing' else 1 - p
-                        for p, pred in zip(df['PhishProb'], df['Prediction'])]
-    explanations = [explain_email(X[i], vectorizer, model) for i in range(X.shape[0])]
+    for p, pred in zip(df['PhishProb'], df['Prediction'])]
+    names = vectorizer.get_feature_names_out()   # once, not once per email
+    explanations = [explain_email(X[i], names, model) for i in range(X.shape[0])]
     df['ExplainMethod'] = [e[0] for e in explanations]
     df['Signals'] = [e[1] for e in explanations]
     df['Directional'] = hasattr(model, "coef_")
@@ -622,7 +677,9 @@ def draw_performance():
 
 # ---------------------------- Train tab ----------------------------
 def data_choices():
-    return {os.path.basename(p): p for p in sorted(glob.glob(os.path.join(DATA_DIR, "*.csv")))}
+    choices = {ALL_DATASETS: ALL_DATASETS}   # first in the dropdown
+    choices.update({os.path.basename(p): p for p in sorted(glob.glob(os.path.join(DATA_DIR, "*.csv")))})
+    return choices
 
 def browse_training_file():
     path = filedialog.askopenfilename(title="Choose a labelled training CSV",
@@ -681,7 +738,7 @@ def build_train_tab(parent):
     if saved and os.path.exists(saved) and os.path.basename(saved) not in training_files:
         training_files[os.path.basename(saved)] = saved
     default = os.path.basename(saved) if saved and os.path.basename(saved) in training_files \
-        else os.path.basename(TRAINING_DATA)
+        else ALL_DATASETS
     row = tb.Frame(step2)
     row.pack(fill='x')
     data_var = tk.StringVar(value=default)
