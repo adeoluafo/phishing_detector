@@ -42,6 +42,8 @@ VECTORIZER_FILE = "Dejene_tfidf_vectorizer.pk"
 MODEL_FILE = "Dejene_phishing_model.pk"
 FETCHED_FILE = "Dejene_FetchedEmails.csv"
 PREDICTED_FILE = "Dejene_PredictedEmails.csv"
+CORRECTIONS_FILE = "my_corrections.csv"    # your own labels from the "This is wrong / right" buttons
+CORRECTION_WEIGHT = 50                     # each of your labels counts like 50 dataset emails
 
 MODELS = {
     "Logistic": ("Logistic Regression",
@@ -91,6 +93,38 @@ def load_pipeline_config():
             return json.load(f)
     except Exception:
         return {}
+
+# ---------------------------- Your corrections ----------------------------
+CORRECTION_COLUMNS = ['sender', 'subject', 'body', 'label', 'saved_at']
+
+def load_corrections():
+    """All labels you've given so far (an empty table if none yet)."""
+    if not os.path.exists(CORRECTIONS_FILE):
+        return pd.DataFrame(columns=CORRECTION_COLUMNS)
+    return pd.read_csv(CORRECTIONS_FILE, encoding='utf-8', dtype=str).fillna("")
+
+def same_email(corrections, row):
+    """True/False for each saved correction: is it this exact email?"""
+    return ((corrections['sender'] == row['sender']) &
+            (corrections['subject'] == row['subject']) &
+            (corrections['body'] == row['body']))
+
+def find_correction(row):
+    """The label you gave this email before (1 or 0), or None if you haven't."""
+    corrections = load_corrections()
+    match = corrections[same_email(corrections, row)]
+    return None if match.empty else int(match['label'].iloc[-1])
+
+def save_correction(row, label):
+    """Store one email with the label YOU say is correct (1 = phishing, 0 = not phishing)."""
+    corrections = load_corrections()
+    corrections = corrections[~same_email(corrections, row)]   # relabelling replaces the old label
+    new = pd.DataFrame([{'sender': row['sender'], 'subject': row['subject'], 'body': row['body'],
+                         'label': str(int(label)),
+                         'saved_at': pd.Timestamp.now().isoformat(timespec='seconds')}])
+    corrections = new if corrections.empty else pd.concat([corrections, new], ignore_index=True)
+    corrections.to_csv(CORRECTIONS_FILE, index=False, encoding='utf-8')
+    return len(corrections)
 
 # ---------------------------- ML Pipeline Functions ----------------------------
 def load_training_data(training_data_path, report=print):
@@ -152,6 +186,21 @@ def train_model(model_type, training_path, report=print):
     texts_train, texts_test, y_train, y_test = train_test_split(
         texts, y, test_size=0.3, stratify=y, random_state=42)
 
+    # 1b. Add YOUR labelled emails. Keep 20% of them aside to test on.
+    corrections = load_corrections()
+    my_test = None
+    weights = np.ones(len(texts_train))
+    if len(corrections) > 0:
+        corrections['label'] = corrections['label'].astype(int)
+        if len(corrections) >= 10:
+            my_train, my_test = train_test_split(corrections, test_size=0.2, random_state=42)
+        else:
+            my_train = corrections      # too few to split: use them all for learning
+        report(f"Adding {len(my_train)} of your labelled emails (each counts ×{CORRECTION_WEIGHT})…")
+        texts_train = pd.concat([texts_train, build_texts(my_train)], ignore_index=True)
+        y_train = pd.concat([y_train, my_train['label']], ignore_index=True)
+        weights = np.concatenate([weights, np.full(len(my_train), CORRECTION_WEIGHT)])
+
     # 2. Learn the vocabulary from the training emails ONLY
     report(f"Learning vocabulary from {len(texts_train):,} training emails…")
     vectorizer = make_vectorizer()
@@ -162,17 +211,26 @@ def train_model(model_type, training_path, report=print):
     # 3. Train the model
     report(f"Training {MODELS[model_type][0]} on {X_train.shape[0]:,} emails…")
     model = choose_model(model_type)
-    model.fit(X_train, y_train)
+    if model_type == 'KNN':
+        model.fit(X_train, y_train)     # KNN can't use weights: your labels count once each
+    else:
+        model.fit(X_train, y_train, sample_weight=weights)
     report(f"Testing on {X_test.shape[0]:,} held-out emails…")
     y_pred = model.predict(X_test)
     print(classification_report(y_test, y_pred))
     joblib.dump(model, MODEL_FILE, compress=3)
-    save_metrics(model_type, training_path, y_test, y_pred, confusion_matrix(y_test, y_pred, labels=[0, 1]))
+    my_result = None
+    if my_test is not None:
+        my_pred = model.predict(vectorizer.transform(build_texts(my_test)))
+        my_result = {"emails": int(len(my_test)),
+                     "accuracy": float((my_pred == my_test['label'].values).mean())}
+    save_metrics(model_type, training_path, y_test, y_pred,
+                 confusion_matrix(y_test, y_pred, labels=[0, 1]), my_result)
     # Clear cached inference model/vectorizer so the new version is loaded
     vectorizer_cache = None
     model_cache = None
 
-def save_metrics(model_type, training_path, y_test, y_pred, cm):
+def save_metrics(model_type, training_path, y_test, y_pred, cm, my_result=None):
     report = classification_report(y_test, y_pred, output_dict=True, zero_division=0)
     phish = report.get('1', report.get('1.0', {}))
     metrics = {
@@ -184,6 +242,7 @@ def save_metrics(model_type, training_path, y_test, y_pred, cm):
         "recall": phish.get("recall", 0.0),
         "f1": phish.get("f1-score", 0.0),
         "confusion_matrix": cm.tolist(),
+        "your_emails": my_result,     # accuracy on your held-back labels, or None
     }
     with open(METRICS_FILE, "w") as f:
         json.dump(metrics, f, indent=2)
@@ -474,6 +533,9 @@ def show_details(idx):
         d_legend.configure(text="")
         set_body("")
         draw_word_bars()
+        d_wrong_btn.configure(state='disabled')
+        d_right_btn.configure(state='disabled')
+        d_feedback.configure(text="")
         return
     row = current_df.loc[idx]
     phishing = row['Prediction'] == 'Phishing'
@@ -488,6 +550,32 @@ def show_details(idx):
                             "Longer bar = stronger." if row['Directional'] else "Longer bar = more influence.")
     set_body(row['body'] or "(empty body)")
     draw_word_bars()
+    d_wrong_btn.configure(state='normal')
+    d_right_btn.configure(state='normal')
+    show_feedback(find_correction(row))
+
+def mark_email(correct):
+    """Save your verdict on the selected email."""
+    idx = details_state["idx"]
+    if idx is None or current_df is None:
+        return
+    row = current_df.loc[idx]
+    predicted_phishing = row['Prediction'] == 'Phishing'
+    # "This is right" keeps the model's answer; "This is wrong" flips it
+    is_phishing = predicted_phishing if correct else not predicted_phishing
+    label = 1 if is_phishing else 0
+    total = save_correction(row, label)
+    show_feedback(label)
+    status_var.set(f"Saved. You've labelled {total} email(s); they're used the next time you train.")
+
+def show_feedback(label):
+    """Show what you said about this email before (if anything)."""
+    if label is None:
+        d_feedback.configure(text="Not labelled yet", foreground=COLORS.secondary)
+    elif label == 1:
+        d_feedback.configure(text="You said: PHISHING", foreground=COLORS.danger)
+    else:
+        d_feedback.configure(text="You said: NOT phishing", foreground=COLORS.success)
 
 def set_body(text):
     d_body.configure(state='normal')
@@ -578,6 +666,7 @@ details_state = {"idx": None}
 
 def build_details_panel(parent):
     global d_subject, d_from, d_verdict, d_prob, d_prob_text, d_method, d_legend, words_canvas, d_body
+    global d_wrong_btn, d_right_btn, d_feedback
     panel = tb.Frame(parent, padding=(18, 0, 0, 0))
     d_subject = tb.Label(panel, font=("Segoe UI", 12, "bold"), wraplength=430, justify='left')
     d_subject.pack(anchor='w')
@@ -591,7 +680,20 @@ def build_details_panel(parent):
     d_prob_text = tb.Label(verdict_row, bootstyle="secondary")
     d_prob_text.pack(side='right')
     d_prob = tb.Progressbar(panel, maximum=100, value=0, bootstyle="secondary")
-    d_prob.pack(fill='x', pady=(4, 16))
+    d_prob.pack(fill='x', pady=(4, 10))
+
+    # ---- feedback: tell the model when it's wrong (or right)
+    feedback_row = tb.Frame(panel)
+    feedback_row.pack(fill='x', pady=(0, 16))
+    tb.Label(feedback_row, text="Is this right?").pack(side='left', padx=(0, 8))
+    d_wrong_btn = tb.Button(feedback_row, text="✗  This is wrong", bootstyle="outline-danger",
+                            command=lambda: mark_email(correct=False))
+    d_wrong_btn.pack(side='left')
+    d_right_btn = tb.Button(feedback_row, text="✓  This is right", bootstyle="outline-success",
+                            command=lambda: mark_email(correct=True))
+    d_right_btn.pack(side='left', padx=6)
+    d_feedback = tb.Label(feedback_row)
+    d_feedback.pack(side='left', padx=(8, 0))
 
     tb.Label(panel, text="Why the model decided this", font=("Segoe UI", 11, "bold")).pack(anchor='w')
     d_method = tb.Label(panel, bootstyle="secondary", wraplength=430, justify='left')
@@ -674,6 +776,12 @@ def draw_performance():
     tb.Label(info, justify='left', wraplength=420, bootstyle="warning", text=(
         "\nNote: these scores come from emails in the same dataset the model learned from. "
         "On new, real-world email (like your inbox) accuracy is usually lower.")).pack(anchor='w')
+    mine = m.get("your_emails")
+    tb.Label(info, justify='left', wraplength=420, bootstyle="primary", text=(
+        f"\nOn your own labelled emails (held back, never trained on): {mine['accuracy']:.0%} correct "
+        f"out of {mine['emails']}." if mine else
+        "\nLabel at least 10 emails with 'This is wrong / right' to see accuracy on YOUR inbox."
+    )).pack(anchor='w')
 
 # ---------------------------- Train tab ----------------------------
 def data_choices():

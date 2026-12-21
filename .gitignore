@@ -19,3 +19,5 @@ __pycache__/
 
 #Data
 Data/*
+# Your own labelled emails (contain real email content)
+my_corrections.csv
