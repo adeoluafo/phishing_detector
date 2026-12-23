@@ -345,11 +345,18 @@ def get_gmail_credentials():
         joblib.dump(creds, token, compress=3)
     return creds
 
-def fetch_emails(max_results=20, report=print):
+def fetch_emails(max_results=20, report=print, folder='INBOX'):
+    """Download the newest emails from one Gmail folder (label), e.g. 'INBOX' or 'SPAM'."""
     report("Connecting to Gmail (a browser window opens if you need to sign in)…")
     service = build('gmail', 'v1', credentials=get_gmail_credentials())
     msgs = service.users().messages().list(
-        userId='me', maxResults=max_results).execute().get('messages', [])
+        userId='me', maxResults=max_results,
+        labelIds=[folder],          # only this folder
+        includeSpamTrash=True,      # without this Gmail hides Spam
+    ).execute().get('messages', [])
+    if not msgs:
+        # Stop here so your last scan's results are kept.
+        raise RuntimeError(f"No emails found in your {folder.title()} folder.")
     rows = []
     for n, m in enumerate(msgs, 1):
         report(f"Downloading email {n} of {len(msgs)}…")
@@ -467,10 +474,10 @@ def start_scan():
         messagebox.showwarning("Emails to scan", "Enter a number of emails between 1 and 500.")
         return
     def task():
-        fetch_emails(n, report)
+        fetch_emails(n, report, folder=folder_var.get().upper())
         report("Analysing emails…")
         return predict_emails()
-    run_in_background(task, lambda df: show_results(df, "Scan complete"), "Starting scan…")
+    run_in_background(task, lambda df: show_results(df, f"Scan of {folder_var.get()} complete"), "Starting scan…")
 
 def show_results(df, status_text=None):
     global current_df
@@ -616,15 +623,19 @@ def draw_word_bars(_event=None):
     c.configure(height=y + 4)
 
 def build_inbox_tab(parent):
-    global count_var, filter_var, search_var, summary_var, summary_label, tree, scan_btn
+    global count_var, folder_var, filter_var, search_var, summary_var, summary_label, tree, scan_btn
     toolbar = tb.Frame(parent)
     toolbar.pack(fill='x', pady=(0, 10))
-    scan_btn = tb.Button(toolbar, text="Scan my inbox", bootstyle="primary", width=16, command=start_scan)
+    scan_btn = tb.Button(toolbar, text="Scan emails", bootstyle="primary", width=16, command=start_scan)
     scan_btn.pack(side='left')
     busy_widgets.append(scan_btn)
     tb.Label(toolbar, text="Emails to scan:").pack(side='left', padx=(16, 4))
     count_var = tk.StringVar(value="20")
     tb.Spinbox(toolbar, from_=5, to=500, increment=5, textvariable=count_var, width=5).pack(side='left')
+    tb.Label(toolbar, text="Folder:").pack(side='left', padx=(16, 4))
+    folder_var = tk.StringVar(value="Inbox")
+    tb.Combobox(toolbar, textvariable=folder_var, values=["Inbox", "Spam"],
+                state='readonly', width=8).pack(side='left')
 
     search_var = tk.StringVar()
     search_var.trace_add('write', refresh_table)
@@ -637,7 +648,7 @@ def build_inbox_tab(parent):
     show_box.bind('<<ComboboxSelected>>', refresh_table)
     tb.Label(toolbar, text="Show:").pack(side='right', padx=(16, 4))
 
-    summary_var = tk.StringVar(value="No scan yet. Click 'Scan my inbox' to check your latest emails.")
+    summary_var = tk.StringVar(value="No scan yet. Pick a folder and click 'Scan emails' to check your latest emails.")
     summary_label = tb.Label(parent, textvariable=summary_var, font=("Segoe UI", 11, "bold"), bootstyle="secondary")
     summary_label.pack(anchor='w', pady=(0, 8))
 
@@ -910,7 +921,7 @@ def setup_gui():
     # Show the last scan straight away (from the saved emails, no Gmail connection needed)
     if os.path.exists(FETCHED_FILE):
         try:
-            show_results(predict_emails(), "Showing your last scan. Click 'Scan my inbox' to check for new emails.")
+            show_results(predict_emails(), "Showing your last scan. Click 'Scan emails' to check for new emails.")
         except Exception:
             pass
     root.mainloop()
