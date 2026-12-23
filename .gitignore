@@ -21,3 +21,6 @@ __pycache__/
 Data/*
 # Your own labelled emails (contain real email content)
 my_corrections.csv
+#DynamicOptimized.backup.py
+
+.vscode/
