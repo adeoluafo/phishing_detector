@@ -2,6 +2,7 @@
 import base64
 import os
 import re
+from datetime import datetime
 
 import joblib
 import pandas as pd
@@ -14,6 +15,18 @@ from googleapiclient.discovery import build
 from config import CREDENTIALS_JSON, FETCHED_FILE, TOKEN_FILE
 
 SCOPES = ['https://www.googleapis.com/auth/gmail.readonly']
+SCAN_COLUMNS = ['date', 'folder', 'sender', 'subject', 'body']
+
+# Characters you can't see. Marketing emails use them to pad the preview line;
+# they clutter the file and mean nothing to the model.
+INVISIBLE = re.compile("[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e"
+                       "\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+
+
+def tidy_text(text):
+    """Remove invisible characters and squeeze all whitespace to single spaces."""
+    text = INVISIBLE.sub("", str(text)).replace("\u00a0", " ")   # non-breaking space -> space
+    return re.sub(r"\s+", " ", text).strip()
 
 
 # ---------------------------- Reading one email ----------------------------
@@ -93,7 +106,7 @@ def fetch_emails(max_results=20, report=print, folder='INBOX'):
         hdrs = msg['payload'].get('headers', [])
         subj = next((h['value'] for h in hdrs if h['name'] == 'Subject'), '')
         snd = next((h['value'] for h in hdrs if h['name'] == 'From'), '')
-        body = extract_body(msg['payload'])
-        body = re.sub(r'\s+', ' ', body).replace('"', "'").strip()
-        rows.append([snd, subj, body])
-    pd.DataFrame(rows, columns=['sender', 'subject', 'body']).to_csv(FETCHED_FILE, index=False)
+        body = tidy_text(extract_body(msg['payload'])).replace('"', "'")
+        received = datetime.fromtimestamp(int(msg['internalDate']) / 1000).strftime('%Y-%m-%d %H:%M')
+        rows.append([received, folder.title(), tidy_text(snd), tidy_text(subj), body])
+    pd.DataFrame(rows, columns=SCAN_COLUMNS).to_csv(FETCHED_FILE, index=False, encoding='utf-8')
