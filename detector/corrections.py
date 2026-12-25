@@ -1,4 +1,4 @@
-"""Your own labels from the "This is wrong / right" buttons, stored in a CSV."""
+"""Your own labels from the "Mark as phishing / Mark as safe" buttons, stored in a CSV."""
 import os
 
 import pandas as pd
