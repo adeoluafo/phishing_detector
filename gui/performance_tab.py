@@ -74,5 +74,5 @@ def draw_performance():
     tb.Label(info, justify='left', wraplength=420, bootstyle="primary", text=(
         f"\nOn your own labelled emails (held back, never trained on): {mine['accuracy']:.0%} correct "
         f"out of {mine['emails']}." if mine else
-        "\nLabel at least 10 emails with 'This is wrong / right' to see accuracy on YOUR inbox."
+        "\nLabel at least 10 emails with 'Mark as phishing / Mark as safe' to see accuracy on YOUR inbox."
     )).pack(anchor='w')

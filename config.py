@@ -17,10 +17,10 @@ CREDENTIALS_JSON = "credentials.json"          # your Google OAuth app (never co
 TOKEN_FILE = "token.pickle"                    # your saved Gmail sign-in (never commit)
 VECTORIZER_FILE = "Dejene_tfidf_vectorizer.pk"
 MODEL_FILE = "Dejene_phishing_model.pk"
-FETCHED_FILE = "Dejene_FetchedEmails.csv"      # emails downloaded by the last scan
+FETCHED_FILE = "scanned_emails.csv"            # emails downloaded by the last scan
 PREDICTED_FILE = "Dejene_PredictedEmails.csv"  # the model's verdicts on them
 
-# ---- your own labels ("This is wrong / right" buttons)
+# ---- your own labels ("Mark as phishing / Mark as safe" buttons)
 CORRECTIONS_FILE = "my_corrections.csv"
 CORRECTION_COLUMNS = ['sender', 'subject', 'body', 'label', 'saved_at']
 CORRECTION_WEIGHT = 50                         # each of your labels counts like 50 dataset emails

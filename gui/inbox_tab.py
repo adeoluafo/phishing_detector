@@ -1,5 +1,5 @@
 """The "Inbox scan" tab: scan a Gmail folder, the results table, and the details panel
-with the "This is wrong / right" buttons."""
+with the "Mark as phishing / Mark as safe" buttons."""
 import tkinter as tk
 from tkinter import messagebox
 
@@ -97,8 +97,8 @@ def show_details(idx):
         d_legend.configure(text="")
         set_body("")
         draw_word_bars()
-        d_wrong_btn.configure(state='disabled')
-        d_right_btn.configure(state='disabled')
+        d_phish_btn.configure(state='disabled')
+        d_safe_btn.configure(state='disabled')
         d_feedback.configure(text="")
         return
     row = current_df.loc[idx]
@@ -114,19 +114,16 @@ def show_details(idx):
                             "Longer bar = stronger." if row['Directional'] else "Longer bar = more influence.")
     set_body(row['body'] or "(empty body)")
     draw_word_bars()
-    d_wrong_btn.configure(state='normal')
-    d_right_btn.configure(state='normal')
+    d_phish_btn.configure(state='normal')
+    d_safe_btn.configure(state='normal')
     show_feedback(find_correction(row))
 
-def mark_email(correct):
-    """Save your verdict on the selected email."""
+def mark_email(is_phishing):
+    """Save YOUR verdict on the selected email: what it really is, whatever the model said."""
     idx = details_state["idx"]
     if idx is None or current_df is None:
         return
     row = current_df.loc[idx]
-    predicted_phishing = row['Prediction'] == 'Phishing'
-    # "This is right" keeps the model's answer; "This is wrong" flips it
-    is_phishing = predicted_phishing if correct else not predicted_phishing
     label = 1 if is_phishing else 0
     total = save_correction(row, label)
     show_feedback(label)
@@ -137,9 +134,9 @@ def show_feedback(label):
     if label is None:
         d_feedback.configure(text="Not labelled yet", foreground=shared.COLORS.secondary)
     elif label == 1:
-        d_feedback.configure(text="You said: PHISHING", foreground=shared.COLORS.danger)
+        d_feedback.configure(text="Your label: PHISHING", foreground=shared.COLORS.danger)
     else:
-        d_feedback.configure(text="You said: NOT phishing", foreground=shared.COLORS.success)
+        d_feedback.configure(text="Your label: SAFE", foreground=shared.COLORS.success)
 
 def set_body(text):
     d_body.configure(state='normal')
@@ -234,7 +231,7 @@ details_state = {"idx": None}
 
 def build_details_panel(parent):
     global d_subject, d_from, d_verdict, d_prob, d_prob_text, d_method, d_legend, words_canvas, d_body
-    global d_wrong_btn, d_right_btn, d_feedback
+    global d_phish_btn, d_safe_btn, d_feedback
     panel = tb.Frame(parent, padding=(18, 0, 0, 0))
     d_subject = tb.Label(panel, font=("Segoe UI", 12, "bold"), wraplength=430, justify='left')
     d_subject.pack(anchor='w')
@@ -250,16 +247,16 @@ def build_details_panel(parent):
     d_prob = tb.Progressbar(panel, maximum=100, value=0, bootstyle="secondary")
     d_prob.pack(fill='x', pady=(4, 10))
 
-    # ---- feedback: tell the model when it's wrong (or right)
+    # ---- your label: say what the email REALLY is (the model learns from it next training)
     feedback_row = tb.Frame(panel)
     feedback_row.pack(fill='x', pady=(0, 16))
-    tb.Label(feedback_row, text="Is this right?").pack(side='left', padx=(0, 8))
-    d_wrong_btn = tb.Button(feedback_row, text="✗  This is wrong", bootstyle="outline-danger",
-                            command=lambda: mark_email(correct=False))
-    d_wrong_btn.pack(side='left')
-    d_right_btn = tb.Button(feedback_row, text="✓  This is right", bootstyle="outline-success",
-                            command=lambda: mark_email(correct=True))
-    d_right_btn.pack(side='left', padx=6)
+    tb.Label(feedback_row, text="What is it really?").pack(side='left', padx=(0, 8))
+    d_phish_btn = tb.Button(feedback_row, text="⚠  Mark as phishing", bootstyle="outline-danger",
+                            command=lambda: mark_email(is_phishing=True))
+    d_phish_btn.pack(side='left')
+    d_safe_btn = tb.Button(feedback_row, text="✓  Mark as safe", bootstyle="outline-success",
+                           command=lambda: mark_email(is_phishing=False))
+    d_safe_btn.pack(side='left', padx=6)
     d_feedback = tb.Label(feedback_row)
     d_feedback.pack(side='left', padx=(8, 0))
 
