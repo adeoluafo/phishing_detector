@@ -15,10 +15,10 @@ TRAINING_DATA = os.path.join(DATA_DIR, "4_52.1K_TREC_07Y_Cleaned.csv")
 ALL_DATASETS = "All datasets (combined)"       # Train-tab choice: every CSV in DATA_DIR together
 CREDENTIALS_JSON = "credentials.json"          # your Google OAuth app (never commit)
 TOKEN_FILE = "token.pickle"                    # your saved Gmail sign-in (never commit)
-VECTORIZER_FILE = "Dejene_tfidf_vectorizer.pk"
-MODEL_FILE = "Dejene_phishing_model.pk"
+VECTORIZER_FILE = "tfidf_vectorizer.pk"
+MODEL_FILE = "phishing_model.pk"
 FETCHED_FILE = "scanned_emails.csv"            # emails downloaded by the last scan
-PREDICTED_FILE = "Dejene_PredictedEmails.csv"  # the model's verdicts on them
+PREDICTED_FILE = "predicted_emails.csv"        # the model's verdicts on them
 
 # ---- your own labels ("Mark as phishing / Mark as safe" buttons)
 CORRECTIONS_FILE = "my_corrections.csv"

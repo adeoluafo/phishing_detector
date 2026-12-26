@@ -1,0 +1,20 @@
+# Python 3.11 (tested on Windows 11). Install with:  pip install -r requirements.txt
+#
+# scikit-learn and joblib are pinned exactly: a saved model (.pk) only loads reliably
+# with the same versions it was trained with.
+
+# Machine learning and data
+scikit-learn==1.7.0
+joblib==1.5.1
+pandas==2.3.0
+numpy==2.3.0
+
+# Window (tkinter itself comes with Python)
+ttkbootstrap==2.2.8
+matplotlib==3.10.3
+
+# Gmail (read-only) and reading email HTML
+google-api-python-client==2.170.0
+google-auth==2.40.2
+google-auth-oauthlib==1.2.2
+beautifulsoup4==4.13.4
